@@ -27,3 +27,11 @@ La version anterior (montaje 3D) quedo en la rama `respaldo-antes-fotos-reales`.
     git checkout origin/respaldo-antes-fotos-reales -- render_posts.py requirements.txt README.md manifest.json posts
     git commit -m "Restaurar fotos anteriores"
     git push
+
+## Volver al fondo con ramas
+Las fotos con decorado (antes del fondo liso) quedaron en la rama `respaldo-con-ramas`. Para restaurarlas:
+
+    git fetch origin respaldo-con-ramas
+    git checkout origin/respaldo-con-ramas -- assets/fotos render_posts.py README.md manifest.json posts
+    git commit -m "Restaurar fondo con ramas"
+    git push

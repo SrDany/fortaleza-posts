@@ -37,7 +37,7 @@ SHEET_CSV_POR_DEFECTO = (
     "2PACX-1vSW8cZeRPj4JAFbjGqg2SmZzyiKmwRvQfSBZrGI6gwCpJbL1YaEAio6fXOhjgpntojFaXRwDK-9PY89/pub?gid=0&single=true&output=csv"
 )
 SHEET_ID = "1nIi3iAz0ViVROLgNgG13yethEja43xr3PukkXtvbd2M"
-VERSION_RENDER = "2"  # subelo si cambias el aspecto del montaje para re-renderizar todo
+VERSION_RENDER = "3"  # subelo si cambias el aspecto del montaje para re-renderizar todo
 
 with open(os.path.join(RAIZ, "colores.json"), encoding="utf-8") as f:
     COLORES = json.load(f)
