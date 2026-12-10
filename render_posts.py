@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fortaleza Estampados: genera las fotos para redes (montaje por capas) desde el Google Sheet.
 
-Replica capas.js del sitio: tela de color + diseno PNG + sombras (multiply) + brillos (screen).
+Usa fotos reales de camiseta, polo y hoodie (assets/fotos): tine la tela y pone el diseno PNG encima.
 Por cada fila con columna `diseno` crea posts/<id>.jpg (1080x1080).
 Solo re-renderiza lo nuevo o lo que cambio (manifest.json guarda una huella por fila).
 
@@ -18,16 +18,18 @@ import sys
 import urllib.parse
 import urllib.request
 
+import cv2
 import numpy as np
 from PIL import Image
 
 RAIZ = os.path.dirname(os.path.abspath(__file__))
+# Fotos base (assets/fotos). caja = zona del estampado (x, y, ancho, alto) en px de la foto.
+# logo = zona de la marca en el cuello, que conserva su dorado al cambiar el color.
 BASES = {
-    "tee":  dict(w=1100, h=1200, x=31,   y=21, ancho=38, alto=48),
-    "polo": dict(w=1100, h=1200, x=33,   y=30, ancho=34, alto=40),
-    "saco": dict(w=1400, h=1050, x=38.5, y=33, ancho=25, alto=23),
+    "tee":  dict(caja=(450, 285, 350, 450), logo=(570, 128, 684, 198)),
+    "polo": dict(caja=(480, 500, 310, 370), logo=(586, 208, 676, 270)),
+    "saco": dict(caja=(472, 570, 320, 265), logo=(582, 226, 680, 288)),
 }
-FONDO = (245, 245, 242)
 SALIDA = 1080
 # CSV publicado del Sheet "productos" (el mismo que usa el sitio). Se puede sobreescribir con la variable SHEET_CSV_URL.
 SHEET_CSV_POR_DEFECTO = (
@@ -35,7 +37,7 @@ SHEET_CSV_POR_DEFECTO = (
     "2PACX-1vSW8cZeRPj4JAFbjGqg2SmZzyiKmwRvQfSBZrGI6gwCpJbL1YaEAio6fXOhjgpntojFaXRwDK-9PY89/pub?gid=0&single=true&output=csv"
 )
 SHEET_ID = "1nIi3iAz0ViVROLgNgG13yethEja43xr3PukkXtvbd2M"
-VERSION_RENDER = "1"  # subelo si cambias el aspecto del montaje para re-renderizar todo
+VERSION_RENDER = "2"  # subelo si cambias el aspecto del montaje para re-renderizar todo
 
 with open(os.path.join(RAIZ, "colores.json"), encoding="utf-8") as f:
     COLORES = json.load(f)
@@ -75,45 +77,58 @@ def abrir_diseno(ruta):
 
 
 def render(base, diseno, hexc, escala=1.0, dx=0.0, dy=0.0):
+    """Foto real de la prenda: se tine la tela, se pone el diseno con los pliegues y se respeta el fondo."""
     B = BASES[base]
-    W, H = B["w"], B["h"]
-    ruta = os.path.join(RAIZ, "assets", "bases")
-    sombras = Image.open(os.path.join(ruta, f"{base}_sombras.webp")).convert("RGBA")
-    brillos = Image.open(os.path.join(ruta, f"{base}_brillos.webp")).convert("RGBA")
+    ruta = os.path.join(RAIZ, "assets", "fotos")
+    foto = cv2.imread(os.path.join(ruta, f"{base}.jpg"))
+    masc = cv2.imread(os.path.join(ruta, f"{base}_mascara.png"), cv2.IMREAD_GRAYSCALE)
+    if foto is None or masc is None:
+        raise FileNotFoundError(f"faltan las fotos base de {base} en assets/fotos")
+    a = masc.astype(np.float32)[..., None] / 255
+    H, W = masc.shape
+    original = foto.astype(np.float32) / 255
+    L = cv2.cvtColor(foto, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
+    sh = L / np.percentile(L[a[..., 0] > 0.9], 85)  # sombras y pliegues
 
-    rgb = np.array([int(hexc[i:i + 2], 16) for i in (1, 3, 5)], dtype=np.float32) / 255
-    cur = np.ones((H, W, 3), dtype=np.float32) * rgb
+    c = np.array([int(hexc[i:i + 2], 16) for i in (5, 3, 1)], dtype=np.float32) / 255  # BGR
+    lum = luminosidad(hexc)
+    if c.min() > 0.94:  # blanco: la foto tal cual
+        col = original.copy()
+    else:
+        detalle = sh - cv2.GaussianBlur(sh, (0, 0), 25)
+        col = (c * (np.clip(sh, 0, 1.08) ** (1.0 + 0.25 * lum))[..., None]
+               + ((1 - lum) ** 2 * (0.35 * detalle + 0.10 * np.clip(sh - 0.75, 0, None)))[..., None])
+        x0, y0, x1, y1 = B["logo"]
+        zona = foto[y0:y1, x0:x1]
+        sat = cv2.cvtColor(zona, cv2.COLOR_BGR2HSV)[..., 1]
+        alfa = np.clip((sat.astype(np.float32) - 35) / 90, 0, 1)[..., None]
+        oro = np.median(zona[sat > 140], axis=0).astype(np.float32) / 255
+        lum_oro = float(oro @ np.array([0.0722, 0.7152, 0.2126], dtype=np.float32))
+        if abs(lum_oro - lum) < 0.22:  # poco contraste: aclarar u oscurecer el logo
+            claro = np.array([0.62, 0.88, 0.98], dtype=np.float32)
+            oro = oro * 0.3 + claro * 0.7 if lum < 0.55 else oro * 0.55
+        col[y0:y1, x0:x1] = col[y0:y1, x0:x1] * (1 - alfa) + oro * alfa
 
+    x, y, bw, bh = B["caja"]
     e = escala if escala and escala > 0 else 1.0
-    ancho_pct, alto_pct = B["ancho"] * e, B["alto"] * e
-    x_pct = B["x"] + B["ancho"] / 2 - ancho_pct / 2 + dx
-    y_pct = B["y"] + dy
-    bx, by = x_pct / 100 * W, y_pct / 100 * H
-    bw, bh = ancho_pct / 100 * W, alto_pct / 100 * H
-    k = min(bw / diseno.width, bh / diseno.height)  # object-fit: contain
+    cx = x + bw / 2 + dx / 100 * W
+    top = y + dy / 100 * H
+    k = min(bw * e / diseno.width, bh * e / diseno.height)  # object-fit: contain
     nw, nh = max(1, round(diseno.width * k)), max(1, round(diseno.height * k))
-    d = diseno.resize((nw, nh), Image.LANCZOS)
-    capa = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    capa.paste(d, (round(bx + (bw - nw) / 2), round(by)), d)  # object-position: center top
-    c = np.array(capa, dtype=np.float32) / 255
-    cur = cur * (1 - c[..., 3:4]) + c[..., :3] * c[..., 3:4]
+    lienzo = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    lienzo.paste(diseno.resize((nw, nh), Image.LANCZOS), (round(cx - nw / 2), round(top)))
+    capa = np.array(lienzo, dtype=np.float32)[..., [2, 1, 0, 3]] / 255
+    capa[..., :3] *= capa[..., 3:4]  # alfa premultiplicado: sin bordes oscuros
+    suave = cv2.GaussianBlur(L, (0, 0), 6)
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    capa = cv2.remap(capa, xx + cv2.Sobel(suave, cv2.CV_32F, 1, 0) * 22,
+                     yy + cv2.Sobel(suave, cv2.CV_32F, 0, 1) * 22, cv2.INTER_LINEAR)
+    al = capa[..., 3:4]
+    col = col * (1 - al) + capa[..., :3] * (np.clip(sh, 0, 1.03) ** 1.1)[..., None]
 
-    s = np.array(sombras, dtype=np.float32) / 255
-    sa = s[..., 3:4]
-    cur = cur * (1 - sa) + (cur * s[..., :3]) * sa  # multiply
-
-    op = 0.16 * (1 - luminosidad(hexc)) ** 2
-    bl = np.array(brillos, dtype=np.float32) / 255
-    ba = bl[..., 3:4] * op
-    cur = cur * (1 - ba) + (1 - (1 - cur) * (1 - bl[..., :3])) * ba  # screen
-
-    fondo = np.array(FONDO, dtype=np.float32) / 255
-    out = fondo * (1 - sa) + cur * sa  # la silueta recorta la prenda
-    img = Image.fromarray((np.clip(out, 0, 1) * 255).astype(np.uint8), "RGB")
-    lado = max(W, H)
-    lienzo = Image.new("RGB", (lado, lado), FONDO)
-    lienzo.paste(img, ((lado - W) // 2, (lado - H) // 2))
-    return lienzo.resize((SALIDA, SALIDA), Image.LANCZOS)
+    out = original * (1 - a) + np.clip(col, 0, 1) * a
+    out = cv2.resize((np.clip(out, 0, 1) * 255).astype(np.uint8), (SALIDA, SALIDA), interpolation=cv2.INTER_AREA)
+    return Image.fromarray(cv2.cvtColor(out, cv2.COLOR_BGR2RGB))
 
 
 def descargar(url):

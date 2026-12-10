@@ -19,3 +19,11 @@ URL publica de cada foto:
 - Color desconocido -> Blanco (aparece un AVISO en el log). Una fila con error no frena a las demas.
 - Para cambiar el look (fondo, tamano) edita `render_posts.py` y sube `VERSION_RENDER` para regenerar todo.
 - Si GitHub pausa el flujo programado por inactividad, reactivalo en la pestaña Actions.
+
+## Volver a las fotos anteriores
+La version anterior (montaje 3D) quedo en la rama `respaldo-antes-fotos-reales`. Para restaurarla:
+
+    git fetch origin respaldo-antes-fotos-reales
+    git checkout origin/respaldo-antes-fotos-reales -- render_posts.py requirements.txt README.md manifest.json posts
+    git commit -m "Restaurar fotos anteriores"
+    git push
